@@ -1496,7 +1496,7 @@ class TestSMTPWithController(_CommonMethods):
     ):
         # Once DATA is over the size limit, bytes of a never-terminated line
         # must not accumulate in memory.
-        import tracemalloc
+        tracemalloc = pytest.importorskip("tracemalloc")
 
         self._helo(client)
         client.send(b"MAIL FROM:<anne@example.com>\r\n")
@@ -1518,6 +1518,26 @@ class TestSMTPWithController(_CommonMethods):
         finally:
             tracemalloc.stop()
         assert peak - base < 1_000_000
+
+    def test_too_long_line_ending_in_dot_is_not_end_of_data(
+        self, plain_controller, client
+    ):
+        # The tail of an over-long line can reach the DATA loop as b".\r\n".
+        # That is not a lone dot, so it must not end the message.
+        self._helo(client)
+        client.send(b"MAIL FROM:<anne@example.com>\r\n")
+        assert client.getreply() == S.S250_OK
+        client.send(b"RCPT TO:<bart@example.com>\r\n")
+        assert client.getreply() == S.S250_OK
+        client.send(b"DATA\r\n")
+        assert client.getreply()[0] == 354
+        client.send(b"x" * 5000 + b".")
+        time.sleep(0.5)  # let the server drain all but the last byte
+        client.send(b"\r\nNOOP\r\n.\r\n")
+        assert client.getreply() == S.S500_DATALINE_TOO_LONG
+        # The next reply must answer this command, not the "NOOP" in the body
+        client.send(b"VRFY <anne@example.com>\r\n")
+        assert client.getreply()[0] == 252
 
     @handler_data(class_=ReceivingHandler)
     def test_dots_escaped(self, decoding_authnotls_controller, client):
